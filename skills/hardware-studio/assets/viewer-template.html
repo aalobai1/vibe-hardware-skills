@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f5f6fa; color: #1f2430; font: 14px/1.5 system-ui, -apple-system, sans-serif; }
+  header { padding: 18px 24px; background: #fff; border-bottom: 1px solid #dcdfe8; display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 12px; }
+  header h1 { margin: 0; font-size: 22px; letter-spacing: -0.4px; }
+  header small { color: #5f6778; }
+  .layout { display: grid; grid-template-columns: 1fr 340px; min-height: 76vh; }
+  @media (max-width: 820px) { .layout { grid-template-columns: 1fr; } }
+  .stage { position: relative; background: #f5f6fa; display: flex; flex-direction: column; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 18px; border-bottom: 1px solid #e4e7f0; background: #fafbfe; }
+  .controls button { padding: 7px 14px; border: 1px solid #c5cad6; background: #fff; border-radius: 20px; cursor: pointer; font: inherit; }
+  .controls button[aria-pressed="true"] { background: #1f2430; color: #fff; border-color: #1f2430; }
+  canvas { width: 100%; height: 68vh; display: block; touch-action: none; cursor: grab; }
+  aside { padding: 20px; background: #eceff5; border-left: 1px solid #dcdfe8; overflow-y: auto; }
+  aside h2 { margin: 16px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.6px; color: #555e70; }
+  aside h2:first-child { margin-top: 0; }
+  label { display: block; margin: 10px 0 6px; font-size: 13px; }
+  input[type="range"] { width: 100%; }
+  .part-list { display: flex; flex-direction: column; gap: 6px; }
+  .part-row { display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: #fff; border: 1px solid #d8dce6; border-radius: 8px; cursor: pointer; font-size: 13px; }
+  .part-row.active { border-color: #1f6eef; box-shadow: 0 0 0 2px rgba(31,110,239,0.18); }
+  .swatch { width: 12px; height: 12px; border-radius: 3px; flex-shrink: 0; }
+  .bom-section { padding: 24px; background: #fff; border-top: 1px solid #dcdfe8; }
+  .bom-section h2 { margin: 0 0 12px; font-size: 18px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e6e9f2; }
+  th { color: #5f6778; font-weight: 600; }
+  .total-line { margin-top: 12px; font-weight: 600; }
+  footer { padding: 14px 24px; font-size: 12px; color: #677082; background: #f5f6fa; border-top: 1px solid #e4e7f0; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>__TITLE__</h1>
+    <small>__SUBTITLE__</small>
+  </div>
+  <small>Drag to rotate · Scroll to zoom · Click a part to isolate</small>
+</header>
+
+<div class="layout">
+  <div class="stage">
+    <div class="controls">
+      <button id="btnAssembled" aria-pressed="true">Assembled</button>
+      <button id="btnExploded" aria-pressed="false">Exploded</button>
+      <button id="btnClearCase" aria-pressed="false">Clear case</button>
+      <button id="btnFront">Front</button>
+      <button id="btnTop">Top</button>
+      <button id="btnSide">Side</button>
+      <button id="btnReset">Reset</button>
+    </div>
+    <canvas id="view"></canvas>
+  </div>
+
+  <aside>
+    <h2>Controls</h2>
+    <label>Part separation: <strong id="sepOut">0%</strong>
+      <input id="explode" type="range" min="0" max="1" step="0.01" value="0">
+    </label>
+    <h2>Parts (<span id="partCount">0</span>)</h2>
+    <div id="partList" class="part-list"></div>
+  </aside>
+</div>
+
+<section class="bom-section" id="bomSection" hidden>
+  <h2>Bill of Materials (BOM)</h2>
+  <table>
+    <thead>
+      <tr><th>ID</th><th>Part</th><th>Qty</th><th>Dimensions (mm)</th><th>Unit USD</th><th>Status</th><th>Notes</th></tr>
+    </thead>
+    <tbody id="bomBody"></tbody>
+  </table>
+  <div class="total-line" id="bomTotal"></div>
+</section>
+
+<footer>Self-contained WebGL viewer generated from CAD geometry (zero CDN, works directly over file://).</footer>
+
+<script>
+const PARTS = __MESH_DATA__;
+const BOM = __BOM_DATA__;
+
+const $ = (id) => document.getElementById(id);
+const cv = $("view");
+const gl = cv.getContext("webgl", { antialias: true });
+if (!gl) { document.body.innerHTML = "<p style='padding:24px'>WebGL unavailable.</p>"; throw new Error("No WebGL"); }
+
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  return s;
+}
+const prog = gl.createProgram();
+gl.attachShader(prog, compile(gl.VERTEX_SHADER, "attribute vec3 pos;attribute vec3 col;varying vec3 vCol;void main(){gl_Position=vec4(pos,1.0);vCol=col;}"));
+gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, "precision mediump float;varying vec3 vCol;uniform float uOpacity;void main(){gl_FragColor=vec4(vCol,uOpacity);}"));
+gl.linkProgram(prog);
+gl.useProgram(prog);
+const buf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+for (const [name, off] of [["pos", 0], ["col", 12]]) {
+  const loc = gl.getAttribLocation(prog, name);
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 24, off);
+}
+gl.enable(gl.DEPTH_TEST);
+const uOpacity = gl.getUniformLocation(prog, "uOpacity");
+
+// Compute auto-center and bounding radius from all parts.
+let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+for (const p of PARTS) {
+  for (const v of p.vertices) {
+    for (let i = 0; i < 3; i++) { lo[i] = Math.min(lo[i], v[i]); hi[i] = Math.max(hi[i], v[i]); }
+  }
+}
+const center = [0, 1, 2].map((i) => (lo[i] + hi[i]) / 2);
+const span = Math.max(1, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]));
+
+let yaw = -0.7, pitch = 0.55, zoom = 1.0, clearCase = false, selected = null, drag = null;
+
+function project(v) {
+  const x = v[0] - center[0], y = v[1] - center[1], z = v[2] - center[2];
+  const a = Math.cos(yaw) * x - Math.sin(yaw) * y;
+  const b = Math.sin(yaw) * x + Math.cos(yaw) * y;
+  return [a, Math.sin(pitch) * b - Math.cos(pitch) * z, Math.cos(pitch) * b + Math.sin(pitch) * z];
+}
+
+function draw() {
+  const w = cv.clientWidth || 800, h = cv.clientHeight || 500, dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  gl.viewport(0, 0, cv.width, cv.height);
+  gl.clearColor(0.96, 0.965, 0.98, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+  const ex = +$("explode").value;
+  $("sepOut").textContent = Math.round(ex * 100) + "%";
+  $("btnAssembled").setAttribute("aria-pressed", String(ex === 0));
+  $("btnExploded").setAttribute("aria-pressed", String(ex > 0));
+  $("btnClearCase").setAttribute("aria-pressed", String(clearCase));
+
+  const scale = (Math.min(w, h) * 0.72 / span) * zoom;
+  const zNorm = span * 4;
+  const tris = [];
+
+  for (const p of PARTS) {
+    const off = p.explode || [0, 0, 0];
+    const pts = p.vertices.map((v) => project([v[0] + off[0] * ex, v[1] + off[1] * ex, v[2] + off[2] * ex]));
+    const isCase = (p.kind || "enclosure") === "enclosure";
+    const isDim = selected !== null && selected !== p.name;
+    const isTrans = (clearCase && isCase) || isDim;
+    const baseCol = p.color || [0.65, 0.68, 0.74];
+
+    for (const f of p.faces) {
+      const a = pts[f[0]], b = pts[f[1]], c = pts[f[2]];
+      const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+      const v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+      const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+      const len = Math.hypot(n[0], n[1], n[2]) || 1;
+      const shade = 0.62 + 0.34 * Math.abs((n[0] * -0.3 + n[1] * -0.7 + n[2] * 0.64) / len);
+      tris.push({
+        a, b, c, transparent: isTrans, depth: (a[2] + b[2] + c[2]) / 3,
+        color: baseCol.map((cVal) => Math.min(1, cVal * shade))
+      });
+    }
+  }
+
+  for (const trans of [false, true]) {
+    const batch = tris.filter((t) => t.transparent === trans);
+    if (!batch.length) continue;
+    if (trans) batch.sort((x, y) => x.depth - y.depth);
+    const flat = [];
+    for (const t of batch) {
+      for (const v of [t.a, t.b, t.c]) {
+        flat.push(v[0] * scale / (w / 2), -v[1] * scale / (h / 2), -v[2] / zNorm, t.color[0], t.color[1], t.color[2]);
+      }
+    }
+    gl.uniform1f(uOpacity, trans ? 0.18 : 1.0);
+    if (trans) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(flat), gl.DYNAMIC_DRAW);
+    gl.drawArrays(gl.TRIANGLES, 0, flat.length / 6);
+    if (trans) { gl.depthMask(true); gl.disable(gl.BLEND); }
+  }
+}
+
+function renderSidebar() {
+  $("partCount").textContent = PARTS.length;
+  const list = $("partList");
+  list.innerHTML = "";
+  for (const p of PARTS) {
+    const row = document.createElement("div");
+    row.className = "part-row" + (selected === p.name ? " active" : "");
+    const c = (p.color || [0.65, 0.68, 0.74]).map((x) => Math.round(x * 255));
+    row.innerHTML = `<span class="swatch" style="background:rgb(${c.join(",")})"></span><span>${p.name}</span>`;
+    row.onclick = () => { selected = selected === p.name ? null : p.name; renderSidebar(); draw(); };
+    list.appendChild(row);
+  }
+}
+
+function renderBom() {
+  if (!Array.isArray(BOM) || !BOM.length) return;
+  $("bomSection").hidden = false;
+  const body = $("bomBody");
+  let knownTotal = 0, unpriced = 0;
+  for (const item of BOM) {
+    const qty = item.qty ?? 1;
+    const unit = item.unit_usd;
+    if (typeof unit === "number") knownTotal += unit * qty;
+    else unpriced += 1;
+    const dims = Array.isArray(item.dims_mm) ? item.dims_mm.join(" × ") : "-";
+    const nameCell = item.url ? `<a href="${item.url}" target="_blank" rel="noopener">${item.name}</a>` : item.name;
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${item.id || ""}</td><td>${nameCell}</td><td>${qty}</td><td>${dims}</td><td>${typeof unit === "number" ? "$" + unit.toFixed(2) : "TBD"}</td><td>${item.status || ""}</td><td>${item.note || ""}</td>`;
+    body.appendChild(tr);
+  }
+  $("bomTotal").textContent = `Known total: $${knownTotal.toFixed(2)}` + (unpriced ? ` (${unpriced} unpriced line${unpriced > 1 ? "s" : ""})` : "");
+}
+
+cv.onpointerdown = (e) => { drag = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); };
+cv.onpointerup = () => { drag = null; };
+cv.onpointermove = (e) => {
+  if (!drag) return;
+  yaw += (e.clientX - drag[0]) * 0.009;
+  pitch = Math.max(-1.55, Math.min(1.55, pitch + (e.clientY - drag[1]) * 0.009));
+  drag = [e.clientX, e.clientY];
+  draw();
+};
+cv.onwheel = (e) => { e.preventDefault(); zoom = Math.max(0.35, Math.min(3.5, zoom * Math.exp(-e.deltaY * 0.001))); draw(); };
+$("explode").oninput = draw;
+$("btnAssembled").onclick = () => { $("explode").value = 0; draw(); };
+$("btnExploded").onclick = () => { $("explode").value = 1; draw(); };
+$("btnClearCase").onclick = () => { clearCase = !clearCase; draw(); };
+$("btnFront").onclick = () => { yaw = 0; pitch = 0; draw(); };
+$("btnTop").onclick = () => { yaw = 0; pitch = 1.52; draw(); };
+$("btnSide").onclick = () => { yaw = Math.PI / 2; pitch = 0; draw(); };
+$("btnReset").onclick = () => { yaw = -0.7; pitch = 0.55; zoom = 1.0; selected = null; clearCase = false; $("explode").value = 0; renderSidebar(); draw(); };
+window.onresize = draw;
+
+renderSidebar();
+renderBom();
+draw();
+</script>
+</body>
+</html>
