@@ -117,3 +117,11 @@ A CAD render or text summary never replaces inspecting the real sliced bed previ
 - Use a stable `--request-key` per revision (e.g. `case-v2`); if the source STL SHA-256 changes, bump the revision key (`case-v3`) so agents never mix up stale STLs.
 - Record terminal states (`printed`, `failed`, `cancelled`, `skipped`, `replaced`) only from actual user confirmation or camera observation — never infer completion or a clear build plate from elapsed time.
 - Ask the user to check first-layer adhesion on real prints; layer count alone never proves extrusion.
+
+---
+
+## 5. Open-source alternatives
+
+If you want a dedicated MCP server or direct MQTT/FTPS printer control instead of a single stdlib slicing script:
+- **`ZHT0711/bambu-slice-mcp`** or **`jeff-roche/orca-mcp`** — dedicated MCP servers for headless Bambu Studio / OrcaSlicer CLI slicing.
+- **`griches/bambu-mcp`** (`npx @griches/bambu-mcp`) or **`DMontgomery40/bambu-printer-mcp`** — direct local printer control, AMS/telemetry, and uploads over MQTT/FTPS (requires Bambu LAN-only / Developer Mode).
